@@ -11,6 +11,8 @@ import type { Renderer } from "../webgl/renderer";
 import type { RawPixels } from "../workers/pixelWorker";
 
 export interface ExportRequest {
+  /** Identity of the photo these edits and the download name belong to. */
+  bitmap: ImageBitmap;
   adjustments: Adjustments;
   layers: readonly Layer[];
   /** The part of the image to export, in image pixels (the whole image when uncropped). */
@@ -59,7 +61,7 @@ const ENCODERS: Record<
  * any await, so no frame ever shows the export.
  */
 export async function exportImage(
-  renderer: Renderer,
+  renderer: Pick<Renderer, "canvas" | "hasImage" | "render" | "readPixels" | "withSource">,
   request: ExportRequest,
   redrawDisplay: () => void,
 ): Promise<ExportResult> {
@@ -83,6 +85,20 @@ export async function exportImage(
     }
   };
 
+  // The viewport can switch photos while a worker is running. An encoder
+  // that already has its pixels can finish, but a redraw (including fallback)
+  // must still have the same photo, layer geometry and WebGL resources.
+  const borrowCanvas = <T>(draw: () => T): T => {
+    if (!renderer.hasImage(request.bitmap)) {
+      throw new Error("Export stopped because the photo changed or WebGL was interrupted.");
+    }
+    try {
+      return draw();
+    } finally {
+      redrawDisplay();
+    }
+  };
+
   // A smaller export first resamples the *unedited* crop to the output size
   // with Lanczos (in a worker), then runs the edit on that 1:1. Resampling the
   // finished picture instead would average away sharpening and grain, which
@@ -93,15 +109,16 @@ export async function exportImage(
   let resizeMs = 0;
   if (resizing) {
     const started = performance.now();
-    renderer.render(edit, {
-      width: crop.width,
-      height: crop.height,
-      view: crop,
-      crop,
-      bypass: true,
+    const original = borrowCanvas(() => {
+      renderer.render(edit, {
+        width: crop.width,
+        height: crop.height,
+        view: crop,
+        crop,
+        bypass: true,
+      });
+      return readPixels();
     });
-    const original = readPixels();
-    redrawDisplay();
     if (original) {
       try {
         source = await resizePixels({ ...original, flipY: true }, size.width, size.height);
@@ -132,8 +149,7 @@ export async function exportImage(
   // is redrawn first: the pixels are already copied.
   const encoder = ENCODERS[format];
   let blob: Blob | null = null;
-  const pixels = drawExport(readPixels);
-  redrawDisplay();
+  const pixels = borrowCanvas(() => drawExport(readPixels));
   if (pixels) {
     try {
       blob = await encoder.encode({ ...pixels, flipY: true }, quality);
@@ -146,11 +162,11 @@ export async function exportImage(
   if (!blob) {
     // toBlob snapshots the canvas when called, so render right before it.
     const canvas = renderer.canvas;
-    const result = drawExport(
-      () => new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, format, quality / 100)),
+    blob = await borrowCanvas(() =>
+      drawExport(
+        () => new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, format, quality / 100)),
+      ),
     );
-    redrawDisplay();
-    blob = await result;
   }
   if (!blob) throw new Error("Export failed — the image may be too large for this browser.");
   // A browser that can't write the format returns a PNG instead (Safari does

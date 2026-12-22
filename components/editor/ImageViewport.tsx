@@ -1,6 +1,14 @@
 "use client";
 
-import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import {
+  type Ref,
+  useEffect,
+  useEffectEvent,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { Adjustments } from "@/lib/adjustments";
 import { type CropRect, fullRect } from "@/lib/crop";
 import { type ExportRequest, type ExportResult, exportImage } from "@/lib/export/exportImage";
@@ -11,6 +19,8 @@ import { CropOverlay } from "./CropOverlay";
 
 export interface ViewportHandle {
   maxTextureSize: number;
+  /** Throws on upload failure, leaving the previous photo in place. */
+  setImage(bitmap: ImageBitmap): void;
   /**
    * Export the edit with this viewport's renderer (see lib/export/exportImage.ts),
    * putting the on-screen picture back afterwards.
@@ -61,22 +71,49 @@ export function ImageViewport({
   /** What the canvas last showed, so an export can put it back. Written by the render effect. */
   const displayRef = useRef<{ edit: RenderEdit; options: RenderOptions } | null>(null);
   const [container, setContainer] = useState({ w: 0, h: 0 });
+  const [contextLost, setContextLost] = useState(false);
 
-  // Create the WebGL renderer once. Declared before the other effects so it
-  // runs first on mount; later effects can rely on rendererRef being set.
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+  // Restoration invalidates every GL resource. Rebuild from the open bitmap
+  // and the latest edit, including changes made while the context was lost.
+  const initialise = useEffectEvent((canvas: HTMLCanvasElement) => {
     try {
-      rendererRef.current = new Renderer(canvas);
+      const renderer = new Renderer(canvas);
+      rendererRef.current = renderer;
+      if (image) {
+        renderer.setImage(image.bitmap);
+        const display = displayRef.current;
+        if (display) renderer.render(display.edit, display.options);
+      }
     } catch (e) {
       onError(e instanceof Error ? e.message : "Failed to initialise WebGL.");
     }
-    return () => {
+  });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const dispose = () => {
       rendererRef.current?.dispose();
       rendererRef.current = null;
     };
-  }, [onError]);
+    const lost = (event: Event) => {
+      event.preventDefault(); // Opt in to the browser restoring the context.
+      dispose();
+      setContextLost(true);
+    };
+    const restored = () => {
+      initialise(canvas);
+      setContextLost(false);
+    };
+    canvas.addEventListener("webglcontextlost", lost);
+    canvas.addEventListener("webglcontextrestored", restored);
+    initialise(canvas);
+    return () => {
+      canvas.removeEventListener("webglcontextlost", lost);
+      canvas.removeEventListener("webglcontextrestored", restored);
+      dispose();
+    };
+  }, []);
 
   // Track container size.
   useLayoutEffect(() => {
@@ -89,17 +126,6 @@ export function ImageViewport({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-
-  // Upload the image when it changes.
-  useEffect(() => {
-    const r = rendererRef.current;
-    if (!r || !image) return;
-    try {
-      r.setImage(image.bitmap);
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Failed to upload image to GPU.");
-    }
-  }, [image, onError]);
 
   // What the canvas shows: the crop normally, the whole image while cropping
   // (so the box can be dragged over the parts that will be cut off).
@@ -118,8 +144,7 @@ export function ImageViewport({
 
   // Re-render whenever anything relevant changes (coalesced per frame).
   useEffect(() => {
-    const r = rendererRef.current;
-    if (!r || !image || pixelW === 0 || pixelH === 0) return;
+    if (!image || pixelW === 0 || pixelH === 0) return;
     const display = {
       edit: { adjustments, layers },
       options: {
@@ -132,7 +157,10 @@ export function ImageViewport({
       },
     };
     displayRef.current = display;
-    const id = requestAnimationFrame(() => r.render(display.edit, display.options));
+    const id = requestAnimationFrame(() => {
+      const r = rendererRef.current;
+      if (r?.hasImage(image.bitmap)) r.render(display.edit, display.options);
+    });
     return () => cancelAnimationFrame(id);
   }, [
     adjustments,
@@ -158,9 +186,17 @@ export function ImageViewport({
       get maxTextureSize() {
         return rendererRef.current?.maxTextureSize ?? 4096;
       },
+      setImage(bitmap: ImageBitmap) {
+        const r = rendererRef.current;
+        if (!r) throw new Error("WebGL is unavailable. Try opening the photo again later.");
+        r.setImage(bitmap);
+        displayRef.current = null;
+      },
       exportImage(request: ExportRequest) {
         const r = rendererRef.current;
-        if (!r?.hasImage) return Promise.reject(new Error("No image to export."));
+        if (!r) {
+          return Promise.reject(new Error("WebGL is unavailable. Try exporting again later."));
+        }
         return exportImage(r, request, () => {
           const display = displayRef.current;
           if (display) r.render(display.edit, display.options);
@@ -198,6 +234,14 @@ export function ImageViewport({
         </div>
       )}
       {children}
+      {contextLost && (
+        <div
+          role="status"
+          className="absolute inset-0 grid place-items-center bg-zinc-950/90 text-sm text-zinc-200"
+        >
+          Waiting for graphics to recover. Keep this tab open to retain your edits.
+        </div>
+      )}
     </div>
   );
 }

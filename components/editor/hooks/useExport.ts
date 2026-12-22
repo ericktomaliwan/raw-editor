@@ -52,6 +52,7 @@ export function useExport({
     const started = performance.now();
     try {
       const result = await viewport.exportImage({
+        bitmap: image.bitmap,
         adjustments,
         layers,
         crop: area,

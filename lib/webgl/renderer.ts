@@ -7,6 +7,8 @@ import { BrushMasks } from "./brushMasks";
 import { createProgram } from "./program";
 import { FRAGMENT_SHADER, VERTEX_SHADER } from "./shaders";
 
+type PhotoSource = ImageBitmap | HTMLImageElement | HTMLCanvasElement;
+
 /** Everything a render needs to know about the edit. */
 export interface RenderEdit {
   adjustments: Adjustments;
@@ -54,9 +56,8 @@ export class Renderer {
   /** Size of the texture being rendered (the photo, or an export's stand-in). */
   private imageWidth = 0;
   private imageHeight = 0;
-  /** Size of the photo itself, which layer geometry is relative to. */
-  private photoWidth = 0;
-  private photoHeight = 0;
+  /** The original photo, even while an export uses a temporary texture. */
+  private photo: PhotoSource | null = null;
   /** The part of the photo the texture shows, in photo pixels; null = all of it. */
   private sourceRegion: CropRect | null = null;
   private curveKey = "";
@@ -95,19 +96,22 @@ export class Renderer {
     gl.uniform1i(this.loc("u_brush"), 2);
   }
 
-  get hasImage() {
-    return this.imageTex !== null;
+  hasImage(source: PhotoSource) {
+    return this.photo === source && !this.gl.isContextLost();
   }
 
   get imageSize() {
     return { width: this.imageWidth, height: this.imageHeight };
   }
 
-  setImage(source: ImageBitmap | HTMLImageElement | HTMLCanvasElement) {
-    if (this.imageTex) this.gl.deleteTexture(this.imageTex);
-    this.imageTex = this.uploadImage(source);
-    this.imageWidth = this.photoWidth = source.width;
-    this.imageHeight = this.photoHeight = source.height;
+  setImage(source: PhotoSource) {
+    // Keep the current photo and masks intact until the new texture is ready.
+    const next = this.uploadImage(source);
+    this.gl.deleteTexture(this.imageTex);
+    this.imageTex = next;
+    this.photo = source;
+    this.imageWidth = source.width;
+    this.imageHeight = source.height;
     this.brush.setImageSize(source.width, source.height);
   }
 
@@ -144,7 +148,7 @@ export class Renderer {
 
   render(edit: RenderEdit, opts: RenderOptions = {}) {
     const gl = this.gl;
-    if (!this.imageTex) return;
+    if (!this.imageTex || gl.isContextLost()) return;
     const adj = edit.adjustments;
     // Before anything else: drawing new brush dabs uses its own framebuffer.
     if (!opts.bypass) this.brush.sync(edit.layers);
@@ -197,6 +201,8 @@ export class Renderer {
   dispose() {
     const gl = this.gl;
     if (this.imageTex) gl.deleteTexture(this.imageTex);
+    this.imageTex = null;
+    this.photo = null;
     gl.deleteTexture(this.curveTex);
     this.brush.dispose();
     gl.deleteProgram(this.program);
@@ -209,43 +215,52 @@ export class Renderer {
   // ----- internals -----
 
   private uploadImage(
-    source:
-      | ImageBitmap
-      | HTMLImageElement
-      | HTMLCanvasElement
-      | { data: Uint8Array; width: number; height: number },
+    source: PhotoSource | { data: Uint8Array; width: number; height: number },
   ): WebGLTexture {
     const gl = this.gl;
     const tex = gl.createTexture();
     if (!tex) throw new Error("Failed to create texture");
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-    if ("data" in source) {
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA8,
-        source.width,
-        source.height,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        source.data,
-      );
-    } else {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    try {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+      if ("data" in source) {
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA8,
+          source.width,
+          source.height,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          source.data,
+        );
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      }
+      // WebGL reports allocation failures through getError rather than throwing.
+      if (gl.getError() !== gl.NO_ERROR || gl.isContextLost()) {
+        throw new Error("Failed to upload the photo to the GPU. Try a smaller image.");
+      }
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      // Mip chain doubles as the blur pyramid for clarity/texture/dehaze.
+      gl.generateMipmap(gl.TEXTURE_2D);
+      if (gl.getError() !== gl.NO_ERROR || gl.isContextLost()) {
+        throw new Error("The GPU couldn't prepare this photo for editing. Try a smaller image.");
+      }
+      return tex;
+    } catch (e) {
+      gl.deleteTexture(tex);
+      gl.bindTexture(gl.TEXTURE_2D, this.imageTex);
+      throw e;
     }
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    // Mip chain doubles as the blur pyramid for clarity/texture/dehaze.
-    gl.generateMipmap(gl.TEXTURE_2D);
-    return tex;
   }
 
   private uploadCurveIfChanged(adj: Adjustments) {
@@ -357,8 +372,8 @@ export class Renderer {
 
   private setLayerUniforms(layers: readonly Layer[], showMask: number) {
     const gl = this.gl;
-    const pw = this.photoWidth;
-    const ph = this.photoHeight;
+    if (!this.photo) return;
+    const { width: pw, height: ph } = this.photo;
     const u = packLayerUniforms(layers, pw, ph);
     gl.uniform1i(this.loc("u_layerCount"), u.count);
     gl.uniform4fv(this.loc("u_maskA"), u.maskA);

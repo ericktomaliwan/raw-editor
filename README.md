@@ -76,7 +76,7 @@ Things worth knowing:
 
 - **Use pnpm.** The lockfile and the install scripts assume it.
 - **The WebAssembly runtimes are copied, not committed.** `pnpm install`, `pnpm dev` and `pnpm build` all run `scripts/copy-wasm.mjs`, which copies the RAW decoder into `public/libraw/`, the JPEG encoder into `public/mozjpeg/`, the PNG encoder into `public/oxipng/`, the WebP encoder into `public/webp/` and the export resizer into `public/resize/`. All five folders are generated and gitignored. If you edit any `*.worker.js` under `lib/`, restart `pnpm dev` so the copy is refreshed.
-- **Tests cover the logic, the browser covers the rest.** Unit tests (Vitest) cover the code in `lib/` that runs without a browser: crop geometry, curves, preset parsing and validation, undo history, export sizing and naming, RAW brightness matching, and the worker plumbing. The UI, WebGL rendering and the WebAssembly workers are checked in a browser.
+- **Testing.** Vitest covers the editing logic, preset parsing, RAW brightness matching, export fallbacks and worker plumbing. Editor tests use jsdom to check crop cancellation, failed photo uploads and recovery from WebGL context loss. Use a browser to verify rendered pixels and WebAssembly workers.
 - **CI** runs lint, type-check, format check, tests and a production build on every push to `main` and on every pull request (`.github/workflows/ci.yml`).
 
 ### Configuration
