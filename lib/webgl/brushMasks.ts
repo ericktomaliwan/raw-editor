@@ -53,7 +53,8 @@ export class BrushMasks {
   private vao: WebGLVertexArrayObject;
   private buffer: WebGLBuffer;
   private fbo: WebGLFramebuffer;
-  private tex: WebGLTexture;
+  private readonly empty: WebGLTexture;
+  private tex: WebGLTexture | null = null;
   private width = 1;
   private height = 1;
   private depth = 1;
@@ -86,12 +87,12 @@ export class BrushMasks {
     gl.vertexAttribDivisor(0, 1);
     gl.bindVertexArray(null);
     // A 1x1 placeholder until something is painted, so the sampler is always complete.
-    this.tex = this.allocate(1, 1, 1);
+    this.empty = this.allocate(1, 1, 1);
   }
 
   /** The array texture to bind for the main shader's u_brush. */
   get texture() {
-    return this.tex;
+    return this.tex ?? this.empty;
   }
 
   /** A new photo: masks are sized to it, and anything drawn belongs to the old one. */
@@ -103,6 +104,10 @@ export class BrushMasks {
       height: Math.max(1, Math.round(height * scale)),
     };
     this.iso = { sx: width / long, sy: height / long };
+    // The next photo may need exactly the same mask dimensions. Discard the
+    // painted slices along with their stroke records, even in that case.
+    this.gl.deleteTexture(this.tex);
+    this.tex = null;
     this.slots.fill(null);
   }
 
@@ -125,6 +130,7 @@ export class BrushMasks {
       return;
     }
     if (
+      !this.tex ||
       needed > this.depth ||
       this.width !== this.target.width ||
       this.height !== this.target.height
@@ -189,6 +195,7 @@ export class BrushMasks {
     }
 
     if (bound) {
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0);
       gl.disable(gl.BLEND);
       gl.colorMask(true, true, true, true);
       gl.bindVertexArray(null);
@@ -199,6 +206,7 @@ export class BrushMasks {
   dispose() {
     const gl = this.gl;
     gl.deleteTexture(this.tex);
+    gl.deleteTexture(this.empty);
     gl.deleteFramebuffer(this.fbo);
     gl.deleteBuffer(this.buffer);
     gl.deleteVertexArray(this.vao);

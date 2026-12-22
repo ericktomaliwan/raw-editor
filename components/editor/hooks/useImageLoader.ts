@@ -15,13 +15,14 @@ export function useImageLoader({
   onLoaded,
   notify,
 }: {
-  /** For the GPU's texture limit, which caps the working image size. */
+  /** For the GPU's texture limit and to upload the photo before committing it. */
   viewportRef: RefObject<ViewportHandle | null>;
   /** Called once a new photo is in place. Keep it stable (useCallback). */
   onLoaded: () => void;
   notify: Notify;
 }) {
   const [image, setImage] = useState<LoadedImage | null>(null);
+  const currentBitmap = useRef<ImageBitmap | null>(null);
   /** Status text while decoding, or null. */
   const [loading, setLoading] = useState<string | null>(null);
   /** Numbers the loads, so a slow one overtaken by a newer one can tell. */
@@ -42,10 +43,19 @@ export function useImageLoader({
           loaded.bitmap.close();
           return;
         }
-        setImage((prev) => {
-          prev?.bitmap.close();
-          return loaded;
-        });
+        // Only replace the open photo and reset its history after a successful
+        // upload. Keep the old bitmap available for recovery if WebGL fails.
+        try {
+          const viewport = viewportRef.current;
+          if (!viewport) throw new Error("The photo editor isn't ready.");
+          viewport.setImage(loaded.bitmap);
+        } catch (e) {
+          loaded.bitmap.close();
+          throw e;
+        }
+        currentBitmap.current?.close();
+        currentBitmap.current = loaded.bitmap;
+        setImage(loaded);
         onLoaded();
         if (loaded.raw?.preview) {
           notify(

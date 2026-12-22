@@ -24,12 +24,22 @@ describe("calibrationMatrix", () => {
     for (const c of apply(calibrationMatrix(adj), [1, 1, 1])) expect(c).toBeCloseTo(1, 5);
   });
 
-  // Known bug: the matrix isn't normalised, so adjusting one primary moves
-  // white too (Red Saturation +100 sends white to about (1.67, 0.67, 0.67)).
-  // The comment in calibration.ts says white stays white. When this is fixed,
-  // the test starts passing, Vitest reports it, and `.fails` should be removed.
-  it.fails("keeps white neutral when a single primary is adjusted", () => {
+  it("keeps white neutral when a single primary is adjusted", () => {
     const adj = { ...createDefaultAdjustments(), calRedSaturation: 100 };
-    for (const c of apply(calibrationMatrix(adj), [1, 1, 1])) expect(c).toBeCloseTo(1, 2);
+    const matrix = calibrationMatrix(adj);
+    for (const c of apply(matrix, [1, 1, 1])) expect(c).toBeCloseTo(1, 5);
+    expect(apply(matrix, [1, 0, 0])[0]).toBeGreaterThan(1);
+  });
+
+  it("preserves grey at opposite hue and saturation extremes", () => {
+    const matrix = calibrationMatrix({
+      ...createDefaultAdjustments(),
+      calRedSaturation: -100,
+      calGreenHue: 100,
+      calGreenSaturation: 100,
+      calBlueHue: -100,
+      calBlueSaturation: 100,
+    });
+    for (const c of apply(matrix, [0.4, 0.4, 0.4])) expect(c).toBeCloseTo(0.4, 5);
   });
 });

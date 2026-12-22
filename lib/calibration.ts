@@ -5,9 +5,8 @@ import type { Adjustments } from "./adjustments";
  *
  * Each primary (R, G, B) is treated as a vector in linear RGB. Its chroma
  * component (the part orthogonal to the grey axis) is rotated around that axis
- * by the hue slider and scaled by the saturation slider; the achromatic part is
- * left alone so white stays white. The three adjusted primaries become the
- * columns of a 3x3 matrix applied to linear RGB before tone processing.
+ * by the hue slider and scaled by the saturation slider. The resulting
+ * matrix acts on the colour's chroma and leaves its grey component alone.
  *
  * Returns the matrix in column-major order, ready for `uniformMatrix3fv`.
  */
@@ -52,6 +51,15 @@ export function calibrationMatrix(a: Adjustments): Float32Array {
     out[col * 3 + 2] = mean + r[2];
   });
 
+  // Apply M to (rgb - grey), then add grey back, where grey is the mean
+  // of the three channels. Fold that into M so each row sums to one, even
+  // when the original sum was zero or negative at extreme slider settings.
+  for (let row = 0; row < 3; row++) {
+    const correction = (1 - out[row] - out[row + 3] - out[row + 6]) / 3;
+    out[row] += correction;
+    out[row + 3] += correction;
+    out[row + 6] += correction;
+  }
   return out;
 }
 

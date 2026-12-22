@@ -79,8 +79,8 @@ export function Editor() {
   const [importedPresets, persistPresets] = useImportedPresets();
   const [compare, setCompare] = useState(false);
   const [cropping, setCropping] = useState(false);
-  /** The crop as it was when cropping started, for Cancel / Escape. */
-  const cropAtEntry = useRef<CropRect | null>(null);
+  /** Restore both the box and its constraint on Cancel / Escape. */
+  const cropAtEntry = useRef({ crop, aspect });
 
   // Layer UI state. Not part of the edit: undo never changes what you're
   // looking at. If an undo removes the selected layer, the panel goes back to
@@ -213,13 +213,13 @@ export function Editor() {
   };
   const startCrop = () => {
     if (!image || cropping) return;
-    cropAtEntry.current = crop;
+    cropAtEntry.current = { crop, aspect };
     setCropping(true);
     selectLayer(null);
   };
   const cancelCrop = () => {
     const entry = cropAtEntry.current; // read here: `apply` callbacks must not touch refs
-    apply((prev) => ({ ...prev, crop: entry }));
+    apply((prev) => ({ ...prev, ...entry }));
     setCropping(false);
   };
   const resetCrop = () => {
